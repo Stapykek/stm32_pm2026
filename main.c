@@ -1,18 +1,6 @@
 #include <stdint.h>
 #include <stm32f10x.h>
-#include <stdbool.h>
-
-#define DELAY_MIN   15625U // 64 гц (100000/64)
-#define DELAY_MAX   64000000U // 1/64 гц (1000000*64)
-#define DELAY_START 1000000U // в начале светодиод мигает с частотой 1Гц
-
-static uint32_t blink_delay = DELAY_START;
-
-bool is_a_pressed = false;
-bool is_c_pressed = false;
-
-#define DEBOUNCING_TIME_US 20000U
-#define LISTENING_STEP_US 20000U
+#include <spi1_control.h>
 
 // старое
 // void delay(uint32_t ticks) {
@@ -20,6 +8,37 @@ bool is_c_pressed = false;
 // 		__NOP();
 // 	}
 // }
+
+void display_pins_init(void){
+	// Тактирование портов GPIOA, включение альтернативных функций
+	RCC->APB2ENR |= RCC_APB2ENR_IOPAEN | RCC_APB2ENR_AFIOEN;
+
+	// Настройка порта PA7 DIN
+	// 	Сброс настроек порта
+	GPIOA->CRL &= ~(GPIO_CRL_MODE7 | GPIO_CRL_CNF7);
+	// 	Ставим MODE7: 11 (50 МГц); CNF7: 10 (alternate function push pull)
+	GPIOA->CRL |= GPIO_CRL_MODE7 | GPIO_CRL_CNF7_1;
+
+	// Настройка порта PA5 CLK
+	// 	Аналогично PA7
+	GPIOA->CRL &= ~(GPIO_CRL_MODE5 | GPIO_CRL_CNF5);
+    GPIOA->CRL |= GPIO_CRL_MODE5 | GPIO_CRL_CNF5_1;
+
+	// Настройка порта PA2 - \\RES
+	//  Настраиваем как General Purpose Output Push-Pull
+	GPIOA->CRL &= ~(GPIO_CRL_MODE2 | GPIO_CRL_CNF2);
+	GPIOA-> CRL |= GPIO_CRL_MODE2;
+
+	// Настройка порта PA1 - DC
+	GPIOA->CRL &= ~(GPIO_CRL_MODE1 | GPIO_CRL_CNF1);
+	GPIOA-> CRL |= GPIO_CRL_MODE1;
+
+	// Настройка порта PA4 - CS
+	GPIOA->CRL &= ~(GPIO_CRL_MODE4 | GPIO_CRL_CNF4);
+	GPIOA-> CRL |= GPIO_CRL_MODE4;
+
+	SPI1_Init();
+}
 
 void delay_us(uint32_t us) {
 	__asm volatile (
@@ -37,106 +56,122 @@ void delay_us(uint32_t us) {
 	);
 }
 
-void led_init(void) {
-	// включили тактирование порта C ввода/вывода
-	RCC->APB2ENR |= RCC_APB2ENR_IOPCEN;
-	// настроили порт PC13 как Output
-	GPIOC->CRH = GPIOC->CRH & ~(GPIO_CRH_CNF13 | GPIO_CRH_MODE13) | GPIO_CRH_MODE13_1;
+void display_cmd(uint8_t cmd) {
+	GPIOA->ODR &= ~GPIO_ODR_ODR4; // CS=0
+	GPIOA->ODR &= ~GPIO_ODR_ODR1; // DC=0 - команда
+	delay_us(10);
+	SPI1_Write(cmd);
+	GPIOA->ODR |= GPIO_ODR_ODR4; // CS=1
 }
 
-void buttons_init(void){
-	// включаем тактирование порта A ввода/вывода
-	RCC->APB2ENR |= RCC_APB2ENR_IOPAEN;
-	//настроили порт PA0 как Input
-	GPIOA->CRL = GPIOA->CRL & ~(GPIO_CRL_CNF0 | GPIO_CRL_MODE0) | GPIO_CRL_CNF0_1;
-	// PA0 enable pull-up
-	GPIOA->ODR |= GPIO_ODR_ODR0;
-	//настроили порт PA1 как Input
-	GPIOA->CRL = GPIOA->CRL & ~(GPIO_CRL_CNF1 | GPIO_CRL_MODE1) | GPIO_CRL_CNF1_1;
-	// PA1 enable pull-up
-	GPIOA->ODR |= GPIO_ODR_ODR1;
+void display_data(uint8_t data) {
+	GPIOA->ODR &= ~GPIO_ODR_ODR4; // CS=0
+	GPIOA->ODR |= GPIO_ODR_ODR1; // DC=1 - данные
+	delay_us(10);
+	SPI1_Write(data);
+	GPIOA->ODR |= GPIO_ODR_ODR4; // CS=1
 }
 
-// проверка значения в регистре вывода порта PA0
-bool is_a_button_pressed(void) {
-	return !(GPIOA->IDR & GPIO_IDR_IDR0);
+void display_reset(void) {
+	GPIOA->ODR &= ~GPIO_ODR_ODR2; //RES=0
+	delay_us(11000);
+	GPIOA->ODR |= GPIO_ODR_ODR2; //RES=1
+	delay_us(11000);
 }
 
-// проверка значения в регистре вывода порта PA1
-bool is_c_button_pressed(void) {
-	return !(GPIOA->IDR & GPIO_IDR_IDR1);
+void display_on(void){
+	display_cmd(0xAF);
 }
 
-void increase_delay(void){
-	if (blink_delay < DELAY_MAX){
-		blink_delay *= 2;
-	}
-	if (blink_delay > DELAY_MAX){
-		blink_delay = DELAY_MAX;
-	}
+void display_off(void) {
+	display_cmd(0xAE);
 }
 
-void decrease_delay(void){
-	if (blink_delay > DELAY_MIN){
-		blink_delay /= 2;
-	}
-	if (blink_delay < DELAY_MIN){
-		blink_delay = DELAY_MIN;
-	}
+void display_init(void) {
+	
+	display_off();
+
+	// Остановка прокрутки
+	display_cmd(0x2E);
+
+	// Настраиваем частоту 
+	display_cmd(0xD5);
+	display_cmd(0x80);
+
+	// Включаем множитель напряжения
+	display_cmd(0x8D);
+	display_cmd(0x14);
+
+	// Задаём начальную строку отображения
+	display_cmd(0x40);
+
+	// Segment Re-Map
+	display_cmd(0xA0);
+
+	// Задаём сканирование строк сверху вниз
+	display_cmd(0xC0);
+
+	// MUX ratio (по сути, задаём количество строк)
+	display_cmd(0xA8);
+	display_cmd(63);
+
+	// Display offset
+	display_cmd(0xD3);
+	display_cmd(0);
+
+	// Настраиваем горизонтальную адресацию
+	display_cmd(0x20);
+	display_cmd(0x00);
+
+	// Задаём адреса столбцов начала и конца
+	display_cmd(0x21);
+	display_cmd(0);
+	display_cmd(127);
+
+	// Задаём адреса страниц начала и конца
+	display_cmd(0x22);
+	display_cmd(0);
+	display_cmd(7);
+
+	// Задаём контраст 
+	display_cmd(0x81);
+	display_cmd(0x7F);
+
+	// начинаем идти со страницы 0, столбца 0.
+	display_cmd(0xB0); 
+	display_cmd(0x00);        
+	display_cmd(0x10);  
+	
+	// Нормальная настройка дисплея: 1 в RAM - пиксель включен, 0 - выключен. комментарий так как хочу чтобы для проверки работоспособности дисплей включился.
+	display_cmd(0xA6);
+
+	display_on();
 }
 
-void handle_buttons(void){
-	bool a_now = is_a_button_pressed();
-	// PA0 уменьшает частоту
-	if(a_now && !(is_a_pressed)){
-		delay_us(DEBOUNCING_TIME_US);
-		if(is_a_button_pressed()){
-			is_a_pressed = true;
-			increase_delay();
-		}
-	} else if (!a_now && is_a_pressed){
-		delay_us(DEBOUNCING_TIME_US);
-		if(!is_a_button_pressed())
-			is_a_pressed = false;
-	}
-
-	bool c_now = is_c_button_pressed();
-	// PA1 увеличивает частоту
-	if( c_now && !(is_c_pressed)){
-		delay_us(DEBOUNCING_TIME_US);
-		if(is_c_button_pressed()){
-			is_c_pressed = true;
-			decrease_delay();
-		}
-	} else if (!c_now && is_c_pressed){
-		delay_us(DEBOUNCING_TIME_US);
-		if(!is_c_button_pressed())
-			is_c_pressed = false;
-	}
-
+// Идём со страницы 0 столбца 0 до стр 7, столб 127 слева направо сверху вниз
+// и расчерчиваем дисплей квадратиками 8x8 (получаем доску 8x16)
+// (можно получить именно шахматную 8x8, если будем каждую страницу делить на 8 блоков по 16 пикселей,
+// но тогда доска будет не из квадратиков, а прямоугольников)
+void draw_chess_board(void) {
+	 for (uint8_t page = 0; page < 8; page++) {
+        for (uint8_t block = 0; block < 16; block++) { 
+            uint8_t color = ((page + block) % 2 == 0) ? 0xFF : 0x00;
+            for (uint8_t i = 0; i < 8; i++) {
+				display_data(color); 
+            }
+        }
+    }
 }
 
-void delay_with_buttons(uint32_t us){
-	for(uint32_t i = 0; i < us; i += LISTENING_STEP_US){
-
-		uint32_t curr_step = LISTENING_STEP_US;
-
-		if (us - i < curr_step)
-			curr_step = us - i;
-
-		handle_buttons();
-		delay_us(curr_step);
-	}
-}
 
 int __attribute((noreturn)) main(void) {
-	led_init();
-	buttons_init();
+	display_pins_init();
 
-    while (1) {
-	   	GPIOC->ODR |= GPIO_ODR_ODR13;
-		delay_with_buttons(blink_delay);
-	    GPIOC->ODR &= ~GPIO_ODR_ODR13;
-	    delay_with_buttons(blink_delay);
-    }
+	display_reset();
+	
+	display_init();
+	
+	draw_chess_board();
+	
+	while(1);
 }
