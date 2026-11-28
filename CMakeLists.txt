@@ -35,7 +35,7 @@ set(LINKER_FLAGS "${LINKER_FLAGS} -Xlinker -Map -Xlinker ${TARGET_NAME}.map ")
 # Choose ld file for your MCU carefully
 set(LINKER_FLAGS "${LINKER_FLAGS} -Xlinker -T ${CMAKE_CURRENT_SOURCE_DIR}/stm32f103c8.ld")
 # set(LINKER_FLAGS "${LINKER_FLAGS} -mcpu=cortex-m3 -mthumb -nostartfiles -g ") #Not necessary
-set(LINKER_FLAGS "${LINKER_FLAGS} -Wl,--gc-sections ")
+set(LINKER_FLAGS "${LINKER_FLAGS} -Wl,--gc-sections")
 # Passing flags to cmake linker variable
 set(CMAKE_C_LINK_FLAGS ${LINKER_FLAGS})
 
@@ -49,7 +49,7 @@ add_definitions(-DSTM32F10X_MD)
 
 include_directories(cmsis)
 include_directories(stm32)
-include_directories(spi1_control)
+include_directories(uart_control)
 
 
 set(SOURCE_FILES
@@ -61,6 +61,8 @@ set(SOURCE_FILES
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/.gdbinit DESTINATION ${EXECUTABLE_OUTPUT_PATH})
 
 add_executable(${TARGET_NAME} ${SOURCE_FILES})
+
+target_link_libraries(${TARGET_NAME} gcc)
 
 # Targets for make firmware in different formats
 set(BIN_TARGET "${EXECUTABLE_OUTPUT_PATH}/${TARGET_NAME}.bin")
